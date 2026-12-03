@@ -142,6 +142,11 @@ export const api = {
   job: (id: number) => request<Job>(`/jobs/${id}`),
   retryJob: (id: number) => request<Job>(`/jobs/${id}/retry`, { method: "POST" }),
   deleteJob: (id: number) => request<void>(`/jobs/${id}`, { method: "DELETE" }),
+  /** Queued/running jobs are never deleted: they come back in `skipped`. */
+  deleteJobs: (ids?: number[], all?: boolean) =>
+    request<{ deleted: number[]; skipped: number[] }>("/jobs", json("DELETE", { ids, all: !!all })),
+  batchZipUrl: (ids?: number[], all?: boolean) =>
+    `/api/jobs/download/batch?${all ? "all=true" : `ids=${ids?.join(",") || ""}`}`,
   fileUrl: (jobId: number, name: string) => `/api/jobs/${jobId}/files/${encodeURIComponent(name)}`,
   zipUrl: (jobId: number) => `/api/jobs/${jobId}/download`,
   getQueueStatus: () =>

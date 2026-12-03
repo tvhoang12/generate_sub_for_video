@@ -108,6 +108,11 @@ class TermIn(BaseModel):
     suggested: bool = False
 
 
+class JobsDeleteIn(BaseModel):
+    ids: list[int] | None = None
+    all: bool = False
+
+
 def _api_routes():
     from fastapi import APIRouter
 
@@ -301,21 +306,74 @@ def _api_routes():
         request.app.state.runner.submit(job.id)
         return job
 
+    def _remove_job(s: Session, job: Job) -> None:
+        """Delete a finished job, its uploaded video and every output file (caller commits)."""
+        shutil.rmtree(job_dir(job.id), ignore_errors=True)
+        for run in s.exec(select(ProcessingRun).where(ProcessingRun.job_id == job.id)).all():
+            run.job_deleted = True  # the cost was paid; keep it in the statistics
+            s.add(run)
+        s.delete(job)
+
     @api.delete("/jobs/{job_id}", status_code=204)
     def delete_job(job_id: int, s: SessionDep):
         job = get_or_404(s, Job, job_id)
         if job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
             raise HTTPException(409, "Không thể xoá job đang chạy hoặc đang chờ")
-        shutil.rmtree(job_dir(job_id), ignore_errors=True)
-        for run in s.exec(select(ProcessingRun).where(ProcessingRun.job_id == job_id)).all():
-            run.job_deleted = True  # the cost was paid; keep it in the statistics
-            s.add(run)
-        s.delete(job)
+        _remove_job(s, job)
         s.commit()
+
+    @api.delete("/jobs")
+    def delete_jobs(body: JobsDeleteIn, s: SessionDep):
+        """Delete several jobs at once; queued/running ones are skipped, not an error."""
+        if body.all:
+            targets = s.exec(select(Job)).all()
+        elif body.ids:
+            targets = s.exec(select(Job).where(Job.id.in_(body.ids))).all()
+        else:
+            raise HTTPException(400, "Vui lòng cung cấp danh sách ids hoặc all: true để xoá")
+        deleted: list[int] = []
+        skipped: list[int] = []
+        for job in targets:
+            if job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
+                skipped.append(job.id)
+                continue
+            _remove_job(s, job)
+            deleted.append(job.id)
+        s.commit()
+        return {"deleted": deleted, "skipped": skipped}
 
     def _output_files(job: Job) -> list[Path]:
         out = job_dir(job.id) / "out"
         return [out / o["file"] for o in job.report.get("outputs", []) if (out / o["file"]).is_file()]
+
+    @api.get("/jobs/download/batch")
+    def download_batch(s: SessionDep, ids: str | None = None, all: bool = False):
+        """One ZIP with a folder per finished job, holding its videos and SRT files."""
+        query = select(Job).where(Job.status == JobStatus.DONE).order_by(Job.id)
+        if not all:
+            try:
+                id_list = [int(i) for i in (ids or "").split(",") if i.strip()]
+            except ValueError:
+                raise HTTPException(422, "Danh sách ids không hợp lệ")
+            if not id_list:
+                raise HTTPException(400, "Vui lòng cung cấp danh sách ids hoặc all=true")
+            query = query.where(Job.id.in_(id_list))
+        entries: list[tuple[Path, str]] = []
+        used: set[str] = set()
+        count = 0
+        for job in s.exec(query).all():
+            files = _output_files(job)
+            if not files:
+                continue
+            folder = safe_name(job.title)
+            if folder in used:
+                folder = f"{folder} ({job.id})"
+            used.add(folder)
+            entries.extend((p, f"{folder}/{p.name}") for p in files)
+            count += 1
+        if not entries:
+            raise HTTPException(404, "Không có job nào đã hoàn thành để tải xuống")
+        return zip_response(entries, f"phu_de_{count}_video_{date.today().isoformat()}.zip")
 
     @api.get("/jobs/{job_id}/files/{name}")
     def download_file(job_id: int, name: str, s: SessionDep):
