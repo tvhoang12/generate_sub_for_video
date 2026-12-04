@@ -128,14 +128,50 @@ def get_kotoba_model():
                 compute_type = settings.kotoba_compute_type or ("float16" if cuda else "int8")
                 log.info("Loading kotoba-whisper model %s (device: %s, %s)...", settings.kotoba_model, device, compute_type)
                 _kotoba_model = WhisperModel(
-                    settings.kotoba_model,
+                    _kotoba_model_dir(),
                     device="cuda" if cuda else "cpu",
                     device_index=device_index,
                     compute_type=compute_type,
                     cpu_threads=max(settings.funasr_threads, 0),
-                    download_root=str(settings.models_dir / "huggingface"),
                 )
     return _kotoba_model
+
+
+# kotoba-whisper is distilled to a 2-layer decoder, but its published config keeps Whisper large-v3's
+# alignment heads (decoder layers 7-25). CTranslate2 then reads past the decoder while computing word
+# timestamps and dies with std::bad_alloc. distil-large-v3 uses every head of its last decoder layer.
+DISTIL_ALIGNMENT_HEADS = [[1, h] for h in range(20)]
+
+
+def _kotoba_model_dir() -> str:
+    """Local folder of the kotoba model (downloaded on first use), with usable alignment heads."""
+    src = Path(settings.kotoba_model)
+    if not src.is_dir():
+        from faster_whisper.utils import download_model
+        src = Path(download_model(settings.kotoba_model, cache_dir=str(settings.models_dir / "huggingface")))
+    if not settings.kotoba_fix_alignment_heads:
+        return str(src)
+    config = json.loads((src / "config.json").read_text(encoding="utf-8"))
+    if config.get("alignment_heads") == DISTIL_ALIGNMENT_HEADS:
+        return str(src)
+
+    # Same files, linked (model.bin is ~1.5 GB), plus the corrected config.json
+    fixed = settings.models_dir / "kotoba-fixed" / re.sub(r"[^\w.-]+", "_", settings.kotoba_model)
+    fixed.mkdir(parents=True, exist_ok=True)
+    for item in src.iterdir():
+        target = fixed / item.name
+        if item.name == "config.json" or not item.is_file():
+            continue
+        if target.is_symlink() or target.exists():
+            target.unlink()
+        try:
+            target.symlink_to(item.resolve())
+        except OSError:  # no symlink rights (Windows): copy instead
+            import shutil
+            shutil.copy2(item, target)
+    config["alignment_heads"] = DISTIL_ALIGNMENT_HEADS
+    (fixed / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
+    return str(fixed)
 
 
 def get_vad_model():

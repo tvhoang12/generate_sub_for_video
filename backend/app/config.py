@@ -70,6 +70,12 @@ class Settings:
     # "int8" is the fast choice on CPU; use "float16" on a GPU (FUNASR_DEVICE=cuda...).
     kotoba_compute_type: str = field(default_factory=lambda: os.getenv("KOTOBA_COMPUTE_TYPE", ""))
     kotoba_beam_size: int = field(default_factory=lambda: int(os.getenv("KOTOBA_BEAM_SIZE", "5")))
+    # kotoba-whisper's config lists alignment heads for a 32-layer decoder it does not have, which
+    # crashes word timestamps; this swaps in the heads of its 2-layer decoder. Turn off only for a
+    # KOTOBA_MODEL whose config is already right.
+    kotoba_fix_alignment_heads: bool = field(
+        default_factory=lambda: os.getenv("KOTOBA_FIX_ALIGNMENT_HEADS", "true").lower() in ("true", "1", "yes")
+    )
 
     # FunASR VAD & cadence splitting configuration
     funasr_merge_vad: bool = field(

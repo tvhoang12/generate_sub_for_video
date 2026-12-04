@@ -479,3 +479,29 @@ def test_read_wav_16k_returns_float_samples(tmp_path):
         f.writeframes(b"\0\0\0\0")
     with pytest.raises(MediaError):
         read_wav_16k(wav)
+
+
+def test_kotoba_model_dir_fixes_alignment_heads(tmp_path, monkeypatch):
+    import dataclasses
+    import json
+
+    from app.pipeline import media
+
+    src = tmp_path / "kotoba"
+    src.mkdir()
+    (src / "model.bin").write_bytes(b"weights")
+    (src / "config.json").write_text(json.dumps({"alignment_heads": [[7, 0], [25, 6]], "lang_ids": [1]}))
+    monkeypatch.setattr(media, "settings", dataclasses.replace(
+        media.settings, kotoba_model=str(src), models_dir=tmp_path / "models", kotoba_fix_alignment_heads=True,
+    ))
+
+    from pathlib import Path
+
+    media._kotoba_model_dir()
+    fixed = Path(media._kotoba_model_dir())  # a second load reuses the folder
+    assert fixed.parent == tmp_path / "models" / "kotoba-fixed"
+    assert json.loads((fixed / "config.json").read_text()) == {
+        "alignment_heads": media.DISTIL_ALIGNMENT_HEADS, "lang_ids": [1],
+    }
+    assert (fixed / "model.bin").read_bytes() == b"weights"
+    assert json.loads((src / "config.json").read_text())["alignment_heads"] == [[7, 0], [25, 6]]  # source untouched
