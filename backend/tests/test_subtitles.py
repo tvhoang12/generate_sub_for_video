@@ -449,9 +449,23 @@ def test_kotoba_words_are_grouped_by_pause_sentence_end_and_length():
     assert group_words(words, max_dur_ms=4000, max_gap_ms=450) == [
         (0, 1300, "今日はいい天気"),
         (2000, 2800, "そうですね。"),
-        (2900, 6500, "でも明日は"),
-        (6500, 8000, "雨"),
+        (2900, 8000, "でも明日は雨"),  # a lone 1-2 character tail joins the previous cue
     ]
+
+
+def test_kotoba_mistimed_first_syllable_stays_with_its_word():
+    from app.pipeline.media import group_words
+
+    # Word starts from kotoba-whisper on job 388 (server diagnostic): "あ" timed 3.5 s before the rest
+    starts = [(10970, "あ"), (14460, "ん"), (15380, "た"), (15420, "殺"), (15900, "さ"), (16060, "れる"),
+              (16240, "よう"), (16360, "な"), (16460, "こと"), (16560, "した"), (16960, "の")]
+    words = [(s, (starts[i + 1][0] if i + 1 < len(starts) else 17160), t) for i, (s, t) in enumerate(starts)]
+    # "あ" stretched over the silence is cut to 1.5 s; the sentence stays one cue
+    assert group_words(words, max_dur_ms=4000, max_gap_ms=450) == [(12960, 17160, "あんた殺されるようなことしたの")]
+
+    # Same, but with a real pause after "あ": the fragment moves to where the speech resumes
+    words[0] = (10970, 11100, "あ")
+    assert group_words(words, max_dur_ms=4000, max_gap_ms=450) == [(14460, 17160, "あんた殺されるようなことしたの")]
 
 
 def test_read_wav_16k_returns_float_samples(tmp_path):

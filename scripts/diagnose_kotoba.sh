@@ -42,7 +42,7 @@ section "BIẾN MÔI TRƯỜNG LIÊN QUAN (không có key/secret)"
 docker exec "$CONTAINER" sh -c 'env | grep -E "^(JA_ASR_ENGINE|KOTOBA_|FUNASR_|MODELS_DIR|MODELSCOPE_CACHE|HF_HOME|DATA_DIR|JOBS_DIR|TRANSLATOR_PROVIDER|TRANSLATE_|CONTEXT_MAX_CHARS|MAX_CUE_SECONDS|OMP_NUM_THREADS)=" | sort'
 
 section "PHIÊN BẢN THƯ VIỆN TRONG CONTAINER"
-docker exec "$CONTAINER" python - <<'PY'
+docker exec -i "$CONTAINER" python - <<'PY'
 import importlib.metadata as md, sys, platform
 print("python", sys.version.split()[0], platform.machine())
 for name in ["faster-whisper", "ctranslate2", "av", "onnxruntime", "numpy", "torch", "torchaudio", "funasr", "huggingface-hub", "tokenizers"]:
@@ -73,7 +73,7 @@ done
 grep -n "kotoba_fix_alignment_heads" /app/backend/app/config.py >/dev/null && echo "  có   : KOTOBA_FIX_ALIGNMENT_HEADS trong config.py" || echo "  THIẾU: KOTOBA_FIX_ALIGNMENT_HEADS trong config.py"'
 
 section "MODEL KOTOBA TRÊN ĐĨA"
-docker exec "$CONTAINER" python - <<'PY'
+docker exec -i "$CONTAINER" python - <<'PY'
 import json, sys
 from pathlib import Path
 sys.path.insert(0, "/app/backend")

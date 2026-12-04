@@ -429,27 +429,48 @@ def _use_kotoba() -> bool:
 
 
 _SENTENCE_END = tuple("。？！?!")
+_MAX_WORD_MS = 1500  # longer "words" are alignment errors, not speech
+_NOT_COUNTED = re.compile(r"[\s。、，,.？！?!…「」『』]")  # ignored when measuring a fragment
 
 
 def group_words(words: list[tuple[int, int, str]], max_dur_ms: int, max_gap_ms: int) -> list[tuple[int, int, str]]:
     """Join timed words (ms) into subtitle cues: a cue ends at a sentence end, at a pause of
     max_gap_ms or more, or before it would last longer than max_dur_ms. kotoba-whisper writes
-    little punctuation, so the pauses do most of the splitting."""
+    little punctuation, so the pauses do most of the splitting.
+
+    A fragment of 1-2 characters is never a cue of its own: Whisper often times a segment's first
+    word too early (あ@10.97 | ん@14.46 for あんた), and splitting there would break the word. Across a
+    pause it moves to the start of the following words; at the end it joins the previous cue."""
     cues: list[tuple[int, int, str]] = []
     current: list[tuple[int, int, str]] = []
 
+    def text_of(items: list[tuple[int, int, str]]) -> str:
+        return "".join(t for _, _, t in items).strip()
+
+    def tiny(items: list[tuple[int, int, str]]) -> bool:
+        return len(_NOT_COUNTED.sub("", text_of(items))) <= 2
+
     def flush() -> None:
-        text = "".join(t for _, _, t in current).strip()
+        text = text_of(current)
         if text:
             cues.append((current[0][0], current[-1][1], text))
         current.clear()
 
     for start, end, text in words:
-        if current and (start - current[-1][1] >= max_gap_ms or end - current[0][0] > max_dur_ms):
-            flush()
+        start = max(start, end - _MAX_WORD_MS)  # a word stretched back over silence starts too early
+        if current:
+            gap = start - current[-1][1] >= max_gap_ms
+            if tiny(current):
+                if gap:  # isolated or mistimed fragment: show it together with the speech that follows
+                    current[:] = [(start, start, t) for _, _, t in current]
+            elif gap or end - current[0][0] > max_dur_ms:
+                flush()
         current.append((start, end, text))
-        if text.strip().endswith(_SENTENCE_END):
+        if text.strip().endswith(_SENTENCE_END) and not tiny(current):
             flush()
+    if current and cues and tiny(current):  # trailing fragment: same segment, so same sentence
+        prev_start, _, prev_text = cues.pop()
+        current.insert(0, (prev_start, prev_start, prev_text))
     flush()
     return cues
 
