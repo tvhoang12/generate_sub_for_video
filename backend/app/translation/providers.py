@@ -10,7 +10,9 @@ from typing import Any, Protocol, TypeVar
 from pydantic import BaseModel
 
 from ..config import settings
-from .schemas import BatchItem, BatchTranslateResult, CleanResult, CleanedLine, TranslateResult, TranslatedLine
+from .schemas import (
+    BatchItem, BatchTranslateResult, CleanResult, CleanedLine, TermExtraction, TranslateResult, TranslatedLine,
+)
 from .usage import UsageReporter
 
 T = TypeVar("T", bound=BaseModel)
@@ -1009,6 +1011,8 @@ class MockProvider:
     _SAMPLE = {"lo": "ທົດສອບ", "my": "စမ်းသပ်", "km": "សាកລ្បង", "th": "ทดสอบ", "zh": "测试"}
 
     def complete(self, system: str, user: str, schema: type[T]) -> T:
+        if schema is TermExtraction:
+            return TermExtraction(terms=[])  # type: ignore[return-value]
         lines = json.loads(re.search(r"<lines>\s*(.*?)\s*</lines>", user, re.S).group(1))
         if schema is CleanResult:
             return CleanResult(

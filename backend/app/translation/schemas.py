@@ -14,6 +14,10 @@ class TermSuggestion(BaseModel):
     note: str = Field(description="Short note: who or what it is (e.g. 'female courier, main character')")
 
 
+class TermExtraction(BaseModel):
+    terms: list[TermSuggestion] = Field(default_factory=list)
+
+
 class HomophoneCorrection(BaseModel):
     id: int = Field(description="Subtitle line id where the homophone error was found")
     original: str = Field(description="Original misheard Chinese character(s) or word from ASR")

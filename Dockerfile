@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install Python dependencies (PyTorch CPU wheel + FunASR)
+# Install Python dependencies (PyTorch CPU wheel + FunASR + faster-whisper for kotoba-whisper)
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 

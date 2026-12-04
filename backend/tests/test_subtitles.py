@@ -436,3 +436,19 @@ def test_config_without_reference_frame_is_not_rescaled():
 
     cfg = {"font_size": 50, "margin_v": 60}
     assert fit_config_to_frame(cfg, 1280, 720) is cfg
+
+
+def test_kotoba_words_are_grouped_by_pause_sentence_end_and_length():
+    from app.pipeline.media import group_words
+
+    words = [
+        (0, 300, "今日"), (300, 500, "は"), (500, 900, "いい"), (900, 1300, "天気"),  # pause follows
+        (2000, 2300, "そう"), (2300, 2600, "です"), (2600, 2800, "ね。"),  # sentence end
+        (2900, 3500, "でも"), (3500, 5000, "明日"), (5000, 6500, "は"), (6500, 8000, "雨"),  # too long
+    ]
+    assert group_words(words, max_dur_ms=4000, max_gap_ms=450) == [
+        (0, 1300, "今日はいい天気"),
+        (2000, 2800, "そうですね。"),
+        (2900, 6500, "でも明日は"),
+        (6500, 8000, "雨"),
+    ]

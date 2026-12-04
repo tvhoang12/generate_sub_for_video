@@ -1,4 +1,4 @@
-"""ffmpeg / FunASR process and model wrappers."""
+"""ffmpeg / FunASR / kotoba-whisper process and model wrappers."""
 
 import json
 import logging
@@ -18,6 +18,7 @@ log = logging.getLogger("substudio.media")
 _model_lock = threading.Lock()
 _asr_model: Any = None
 _vad_model: Any = None
+_kotoba_model: Any = None
 
 
 class MediaError(RuntimeError):
@@ -111,6 +112,30 @@ def get_asr_model():
                     kwargs["punc_model"] = settings.funasr_punc_model
                 _asr_model = AutoModel(**kwargs)
     return _asr_model
+
+
+def get_kotoba_model():
+    """kotoba-whisper (Japanese-tuned Whisper) through faster-whisper / CTranslate2."""
+    global _kotoba_model
+    if _kotoba_model is None:
+        with _model_lock:
+            if _kotoba_model is None:
+                _ensure_models_dir()
+                from faster_whisper import WhisperModel
+                device = settings.funasr_device
+                cuda = device.startswith("cuda")
+                device_index = int(device.split(":", 1)[1]) if cuda and ":" in device else 0
+                compute_type = settings.kotoba_compute_type or ("float16" if cuda else "int8")
+                log.info("Loading kotoba-whisper model %s (device: %s, %s)...", settings.kotoba_model, device, compute_type)
+                _kotoba_model = WhisperModel(
+                    settings.kotoba_model,
+                    device="cuda" if cuda else "cpu",
+                    device_index=device_index,
+                    compute_type=compute_type,
+                    cpu_threads=max(settings.funasr_threads, 0),
+                    download_root=str(settings.models_dir / "huggingface"),
+                )
+    return _kotoba_model
 
 
 def get_vad_model():
@@ -274,7 +299,11 @@ def transcribe(
     out_base: Path,
     speech: list[tuple[int, int]] | None = None,
 ) -> tuple[str, list[Cue]]:
-    """Run FunASR (SenseVoiceSmall) with VAD to produce timestamped cues."""
+    """Run FunASR (SenseVoiceSmall) with VAD to produce timestamped cues.
+    Japanese goes to kotoba-whisper instead (JA_ASR_ENGINE=kotoba): directly when the film says so,
+    or after SenseVoice's auto-detection heard Japanese."""
+    if language == "ja" and _use_kotoba():
+        return _transcribe_kotoba(wav, out_base, speech)
     model = get_asr_model()
     gen_kwargs: dict[str, Any] = {
         "input": str(wav),
@@ -309,6 +338,9 @@ def transcribe(
                 detected = "zh"
         else:
             detected = "zh"  # default to Chinese for FunASR if unidentified
+        if detected == "ja" and _use_kotoba():
+            log.info("Auto-detection heard Japanese: transcribing again with kotoba-whisper")
+            return _transcribe_kotoba(wav, out_base, speech)
 
     sentence_info = res.get("sentence_info", [])
     cues: list[Cue] = []
@@ -337,19 +369,96 @@ def transcribe(
             ):
                 cues.append(Cue(len(cues) + 1, sub_start, sub_end, sub_text))
 
-    # Save debug / report JSON for traceability
+    _write_asr_debug(out_base, detected, raw_full_text, sentence_info, cues)
+    return detected, cues
+
+
+def _write_asr_debug(out_base: Path, detected: str, raw_text: str, segments: list, cues: list[Cue], engine: str = "funasr") -> None:
+    """Save debug / report JSON for traceability."""
     out_json = out_base.with_suffix(".json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     debug_data = {
+        "engine": engine,
         "detected_language": detected,
         "cue_count": len(cues),
-        "raw_text": raw_full_text,
-        "sentence_info": sentence_info,
+        "raw_text": raw_text,
+        "sentence_info": segments,
         "cues": [{"id": c.id, "start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text} for c in cues],
     }
     out_json.write_text(json.dumps(debug_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    return detected, cues
+
+def _use_kotoba() -> bool:
+    return settings.ja_asr_engine == "kotoba"
+
+
+_SENTENCE_END = tuple("。？！?!")
+
+
+def group_words(words: list[tuple[int, int, str]], max_dur_ms: int, max_gap_ms: int) -> list[tuple[int, int, str]]:
+    """Join timed words (ms) into subtitle cues: a cue ends at a sentence end, at a pause of
+    max_gap_ms or more, or before it would last longer than max_dur_ms. kotoba-whisper writes
+    little punctuation, so the pauses do most of the splitting."""
+    cues: list[tuple[int, int, str]] = []
+    current: list[tuple[int, int, str]] = []
+
+    def flush() -> None:
+        text = "".join(t for _, _, t in current).strip()
+        if text:
+            cues.append((current[0][0], current[-1][1], text))
+        current.clear()
+
+    for start, end, text in words:
+        if current and (start - current[-1][1] >= max_gap_ms or end - current[0][0] > max_dur_ms):
+            flush()
+        current.append((start, end, text))
+        if text.strip().endswith(_SENTENCE_END):
+            flush()
+    flush()
+    return cues
+
+
+def _transcribe_kotoba(wav: Path, out_base: Path, speech: list[tuple[int, int]] | None) -> tuple[str, list[Cue]]:
+    model = get_kotoba_model()
+    try:
+        segments, _info = model.transcribe(
+            str(wav),
+            language="ja",
+            task="transcribe",
+            beam_size=settings.kotoba_beam_size,
+            chunk_length=15,  # recommended by the kotoba-whisper model card
+            condition_on_previous_text=False,  # avoids repetition loops over music
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": settings.funasr_vad_max_silence_ms},
+            word_timestamps=True,
+            hallucination_silence_threshold=2.0,
+        )
+        segments = list(segments)
+    except Exception as e:
+        raise MediaError(f"Lỗi khi chạy kotoba-whisper nhận diện tiếng Nhật: {e}") from e
+
+    max_cue_ms = int(settings.max_cue_seconds * 1000)
+    cues: list[Cue] = []
+    debug_segments = []
+    for seg in segments:
+        text = seg.text.strip()
+        debug_segments.append({"start": int(seg.start * 1000), "end": int(seg.end * 1000), "text": text})
+        if not text or is_non_speech(text):
+            continue
+        words = [(int(w.start * 1000), int(w.end * 1000), w.word) for w in (seg.words or []) if w.word.strip()]
+        if words:
+            pieces = group_words(words, max_cue_ms, settings.funasr_vad_max_silence_ms)
+        else:
+            pieces = split_segment_cues(
+                int(seg.start * 1000), int(seg.end * 1000), text, max_dur_ms=max_cue_ms, speech_regions=speech
+            )
+        for start_ms, end_ms, piece in pieces:
+            if end_ms > start_ms and piece and not is_non_speech(piece):
+                cues.append(Cue(len(cues) + 1, start_ms, end_ms, piece))
+
+    raw_text = "".join(d["text"] for d in debug_segments)
+    _write_asr_debug(out_base, "ja", raw_text, debug_segments, cues, engine="kotoba-whisper")
+    return "ja", cues
 
 
 def _filter_path(path: Path) -> str:

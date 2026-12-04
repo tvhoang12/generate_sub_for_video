@@ -285,6 +285,12 @@ export function NewJobPage() {
                 <dd className="truncate text-right font-semibold">{film?.name ?? "—"}</dd>
               </div>
               <div className="flex justify-between gap-3">
+                <dt className="text-muted-foreground">Ngôn ngữ gốc</dt>
+                <dd className="truncate text-right font-semibold">
+                  {meta?.source_languages.find((l) => l.code === (film?.source_language ?? "auto"))?.label ?? "Tự nhận diện"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
                 <dt className="text-muted-foreground">Phụ đề</dt>
                 <dd className="flex items-center gap-1.5 text-right font-semibold">
                   <span

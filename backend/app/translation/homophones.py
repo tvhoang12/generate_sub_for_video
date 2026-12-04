@@ -106,6 +106,10 @@ QUY TẮC XỬ LÝ:
 
 def get_homophone_translation_prompt(source_language: str = "zh") -> str:
     """Builds translation instructions emphasizing Chinese homophone disambiguation according to context."""
+    if source_language and source_language.lower() == "ja":
+        return """- Lời thoại gốc tiếng Nhật (Japanese source):
+  ASR hay đổi sai Kanji đồng âm (同音異義語, ví dụ 機会/機械, 意外/以外, 帰る/変える): sửa trong 'fixed_src' theo ngữ cảnh và dịch theo nghĩa đúng.
+  Tiếng Nhật thường lược chủ ngữ: suy ra ai nói với ai từ ngữ cảnh. Chuyển kính ngữ (さん, 様, 先輩, お兄ちゃん…) thành cách xưng hô tự nhiên của ngôn ngữ đích, không phiên âm."""
     if source_language and source_language.lower() not in ("zh", "auto", "chinese"):
         return ""
 

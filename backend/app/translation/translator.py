@@ -12,7 +12,9 @@ from ..config import settings
 from ..languages import Language
 from .homophones import get_homophone_cleaning_prompt, get_homophone_translation_prompt
 from .providers import LLMProvider, ProviderError, TokenOverflowError
-from .schemas import BatchItem, BatchTranslateResult, CleanResult, HomophoneCorrection, TermSuggestion, TranslateResult
+from .schemas import (
+    BatchItem, BatchTranslateResult, CleanResult, HomophoneCorrection, TermExtraction, TermSuggestion, TranslateResult,
+)
 
 log = logging.getLogger("substudio.translator")
 
@@ -21,6 +23,7 @@ MAX_ATTEMPTS = 3
 # Leak detection regexes
 THAI_LEAK_RE = re.compile(r"[\u0E00-\u0E7F]")
 CJK_LEAK_RE = re.compile(r"[\u4E00-\u9FFF]")
+KANA_LEAK_RE = re.compile(r"[\u3040-\u30FF\uFF66-\uFF9F]")  # Japanese hiragana/katakana (no target writes them)
 
 # Language-specific rules for 8 supported languages
 LANGUAGE_RULES: dict[str, str] = {
@@ -105,6 +108,7 @@ def clean_sub_text(text: str, lang_code: str = "") -> str:
     if not code.startswith("zh"):
         # Strip any un-translated Chinese characters from non-Chinese target subtitles
         cleaned = re.sub(r"[\u4E00-\u9FFF]", "", cleaned).strip()
+    cleaned = KANA_LEAK_RE.sub("", cleaned).strip()
     return cleaned or text.strip()
 
 
@@ -144,6 +148,20 @@ Tone and style: {film.style_notes or "(not provided)"}
 Glossary entries are binding: spell a term exactly as listed, and when a translation exists for the target language, use it every time. Names the glossary lacks must still be rendered the same way throughout the episode.
 
 Cadence & Timing: Subtitle lines are segmented to match the speaker's cadence and breathing pauses. Input lines may be short clauses or sentence fragments. Translate each line faithfully to its corresponding ID so consecutive lines flow naturally together without merging or skipping."""
+
+
+def _sample_transcript(raw_transcript: str) -> str:
+    """Long transcripts are cut to their start, middle and end so prompts stay small."""
+    limit = max(int(settings.context_max_chars), 3000)
+    if len(raw_transcript) <= limit:
+        return raw_transcript
+    part_len = limit // 3
+    mid_idx = len(raw_transcript) // 2
+    return (
+        f"{raw_transcript[:part_len]}\n\n... [middle scenes excerpt] ...\n\n"
+        f"{raw_transcript[mid_idx - part_len // 2 : mid_idx + part_len // 2]}\n\n... [ending scenes excerpt] ...\n\n"
+        f"{raw_transcript[-part_len:]}"
+    )
 
 
 def _lines_block(lines: list[dict]) -> str:
@@ -210,6 +228,10 @@ class Translator:
         if not code.startswith("zh") and CJK_LEAK_RE.search(stripped):
             found_cjk = "".join(CJK_LEAK_RE.findall(stripped)[:5])
             return f"contains un-translated Chinese characters ({found_cjk})"
+
+        if KANA_LEAK_RE.search(stripped):
+            found_kana = "".join(KANA_LEAK_RE.findall(stripped)[:5])
+            return f"contains un-translated Japanese kana ({found_kana})"
 
         # Script check if required
         if lang.script and not lang.script.search(stripped) and any(ch.isalpha() for ch in stripped):
@@ -294,34 +316,46 @@ Translate every subtitle line below strictly and 100% into {lang.english_name} f
 
         return self._call(user, TranslateResult, validate)
 
-    def extract_global_context(self, raw_transcript: str) -> str:
-        """Step 1: Extract global context under 150 words strictly in technical English.
-        Optimized for 1m to 45m videos by intelligently sampling across the full duration."""
-        if len(raw_transcript) > 16000:
-            part_len = 5000
-            start_part = raw_transcript[:part_len]
-            mid_idx = len(raw_transcript) // 2
-            mid_part = raw_transcript[mid_idx - part_len // 2 : mid_idx + part_len // 2]
-            end_part = raw_transcript[-part_len:]
-            sample_transcript = (
-                f"{start_part}\n\n... [middle scenes excerpt] ...\n\n"
-                f"{mid_part}\n\n... [ending scenes excerpt] ...\n\n{end_part}"
-            )
-        else:
-            sample_transcript = raw_transcript
-
+    def extract_global_context(self, raw_transcript: str, source_language: str = "auto") -> str:
+        """Step 1: Extract global context under 300 words strictly in technical English.
+        Every translation batch receives it, so it carries what a batch cannot see on its own:
+        who is who, how they address each other, and where the story stands."""
+        ja_hint = (
+            "\n   Japanese source: infer gender/age/personality from each speaker's first-person pronoun (俺, 僕, 私, あたし, わし, 拙者) "
+            "and politeness level (敬語 vs タメ口), and note which honorific each character uses for the others (さん, 様, 先輩, 先生, ちゃん, くん)."
+            if source_language == "ja" else ""
+        )
         user = f"""Below is the raw speech transcript from the video/episode:
 <raw_transcript>
-{sample_transcript}
+{_sample_transcript(raw_transcript)}
 </raw_transcript>
 
 Episode notes from editor: {self.episode_notes or "(none)"}
 
-Summarise the key context in UNDER 150 WORDS strictly in technical English:
+Summarise the key context in UNDER 300 WORDS strictly in technical English:
 1. Genre, Setting & Tone: Core genre, setting, atmosphere, and conversational dynamic.
-2. Character Matrix & Hierarchy: Character identities, roles, genders, relationships, social hierarchy, and appropriate forms of address.
-3. Key Proper Nouns & Recurring Terms: Core proper names, titles, and recurring terms with their original native spelling in square brackets (e.g., [蒲先生], [胡])."""
+2. Character Matrix & Hierarchy: Character identities, roles, genders, relationships, social hierarchy, and how each pair addresses each other (so pronouns stay consistent across the whole episode).{ja_hint}
+3. Key Proper Nouns & Recurring Terms: Core proper names, titles, and recurring terms with their original native spelling in square brackets (e.g., [蒲先生], [胡]).
+4. Story Flow: the episode's scenes in order (beginning / middle / end), one short line each, so a translator working on any part knows what has already happened."""
         return self.provider.extract_global_context(self.system, user)
+
+    def extract_terms(self, raw_transcript: str, source_language: str = "auto") -> list[TermSuggestion]:
+        """Proper nouns and recurring terms heard in the episode, offered to the editor as glossary suggestions."""
+        ja_rules = (
+            "\n- Japanese source: drop honorific suffixes from the term (さん, 様, くん, ちゃん, 先輩, 殿, 先生 when used as a suffix); "
+            "include katakana names; for kanji names put the reading (hiragana and romaji) at the start of the note."
+            if source_language == "ja" else ""
+        )
+        user = f"""Below is the raw speech transcript from the video/episode:
+<raw_transcript>
+{_sample_transcript(raw_transcript)}
+</raw_transcript>
+
+List the proper nouns and recurring terms in this transcript that the glossary does not already contain: character names, nicknames, places, organisations, titles/ranks and special terms.
+- Write each term exactly as it appears in the source language (fix obvious speech-recognition misspellings).
+- note: one short line on who or what it is (role, gender, relationship), in English.
+- Skip common words and generic forms of address; return an empty list if there is nothing new.{ja_rules}"""
+        return self.provider.complete(self.system, user, TermExtraction).terms
 
     def translate_in_batches(
         self,
@@ -336,6 +370,8 @@ Summarise the key context in UNDER 150 WORDS strictly in technical English:
         use sliding window previous_context, auto-split bisection on overflow."""
         if batch_size is None or batch_size <= 0:
             batch_size = int(getattr(settings, "translate_chunk_size", 50))
+        context_lines = max(int(settings.translate_context_lines), 0)
+        lookahead = max(int(settings.translate_lookahead_lines), 0)
 
         fixed_src_by_id: dict[int, str] = {}
         trans_by_id: dict[int, str] = {}
@@ -358,8 +394,11 @@ Summarise the key context in UNDER 150 WORDS strictly in technical English:
                     fixed_src_by_id[item.id] = item.fixed_src.strip()
                     trans_by_id[item.id] = clean_sub_text(item.trans, lang.code)
 
-        def _process_chunk(items: list[Any], prev_cues: list[Any], attempt: int = 1) -> list[BatchItem]:
+        def _process_chunk(
+            items: list[Any], prev_cues: list[Any], next_cues: list[Any], attempt: int = 1
+        ) -> list[BatchItem]:
             batch_payload = [{"id": c.id, "src": c.text} for c in items]
+            next_payload = [{"id": c.id, "src": c.text} for c in next_cues]
             with dict_lock:
                 prev_payload = []
                 for c in prev_cues:
@@ -376,14 +415,19 @@ Summarise the key context in UNDER 150 WORDS strictly in technical English:
 {glossary_block}
 </target_glossary>
 
-<previous_context note="The last 3 lines for dialogue continuity. Do NOT translate them again.">
+<previous_context note="Lines just before the batch, for dialogue continuity. Do NOT translate them again.">
 {json.dumps(prev_payload, ensure_ascii=False) if prev_payload else "(none - start of video)"}
 </previous_context>
+
+<following_context note="Lines just after the batch, untranslated. Read them only to understand sentences that continue past the batch. Do NOT translate them.">
+{json.dumps(next_payload, ensure_ascii=False) if next_payload else "(none - end of video)"}
+</following_context>
 {lang_rules_section}
 <target code="{lang.code}">{lang.english_name}</target>
 Translate every subtitle line in <batch> strictly and 100% into natural {lang.english_name}:
 - Natural spoken phrasing suited to the characters and scene.
 - Subtitle lines may be short clauses or phrases split by speaker pauses. Translate each line to match its specific slot while ensuring sentences connect naturally.
+- Before translating a line, read the lines around it (including <following_context>): when one sentence spans several lines (in Japanese the verb, negation or question often only arrives on the last one), work out the meaning of the whole sentence first, then split its translation across those lines in natural {lang.english_name} order. Never guess a meaning a later line contradicts.
 - At most 2 lines per subtitle (keep short dialogue on 1 single line; only break with \\n when exceeding about {lang.max_line_chars} characters or at a natural clause boundary). Never exceed 2 lines.
 - Keep pronouns and forms of address consistent with <global_context>.
 {homophone_rule}- Output ONLY the translated subtitle text in {lang.english_name}: absolutely no notes, no brackets, no romanisation, and no foreign characters.
@@ -430,14 +474,14 @@ Translate every subtitle line in <batch> strictly and 100% into natural {lang.en
                     mid = len(items) // 2
                     first_half = items[:mid]
                     second_half = items[mid:]
-                    res1 = _process_chunk(first_half, prev_cues)
+                    res1 = _process_chunk(first_half, prev_cues, (second_half + next_cues)[:lookahead])
                     _store(res1)
-                    part2_prev = (prev_cues + first_half)[-3:]
-                    res2 = _process_chunk(second_half, part2_prev)
+                    part2_prev = (prev_cues + first_half)[-context_lines:] if context_lines else []
+                    res2 = _process_chunk(second_half, part2_prev, next_cues)
                     return res1 + res2
                 elif len(items) == 1 and attempt < 3:
                     log.warning("Single item %d failed validation (%s), retrying (attempt %d)...", items[0].id, e, attempt + 1)
-                    return _process_chunk(items, prev_cues, attempt=attempt + 1)
+                    return _process_chunk(items, prev_cues, next_cues, attempt=attempt + 1)
                 elif len(items) == 1 and batch_items:
                     log.warning("Single item %d failed validation after %d attempts, sanitizing...", items[0].id, attempt)
                     return [
@@ -446,19 +490,22 @@ Translate every subtitle line in <batch> strictly and 100% into natural {lang.en
                     ]
                 raise
 
-        # Each batch carries the 3 preceding lines for dialogue continuity
-        batches = [(cues[i : i + batch_size], cues[max(0, i - 3) : i]) for i in range(0, len(cues), batch_size)]
+        # Each batch carries the preceding lines (with their translations once done) and the following lines
+        batches = [
+            (cues[i : i + batch_size], cues[max(0, i - context_lines) : i], cues[i + batch_size : i + batch_size + lookahead])
+            for i in range(0, len(cues), batch_size)
+        ]
         workers = min(len(batches), concurrency)
         if workers <= 1:
-            for chunk, prev_chunk in batches:
-                _store(_process_chunk(chunk, prev_chunk))
+            for chunk, prev_chunk, next_chunk in batches:
+                _store(_process_chunk(chunk, prev_chunk, next_chunk))
         else:
             log.info(
                 "Translating %d cues across %d batches with concurrency=%d for %s",
                 len(cues), len(batches), workers, lang.code,
             )
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = [executor.submit(_process_chunk, chunk, prev_chunk) for chunk, prev_chunk in batches]
+                futures = [executor.submit(_process_chunk, *batch) for batch in batches]
                 for future in as_completed(futures):
                     _store(future.result())
 

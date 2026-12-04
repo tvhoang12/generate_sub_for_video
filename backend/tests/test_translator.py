@@ -70,3 +70,66 @@ def test_term_suggestions_skip_known_terms_case_insensitively():
                                                  TermSuggestion(term="Valor", note="young master"),
                                                  TermSuggestion(term="Valor", note="dup")])
     assert [t.term for t in fresh] == ["Valor"]
+
+
+def test_untranslated_japanese_kana_is_rejected():
+    vi = get_language("vi")
+    translator = Translator(ScriptedProvider(), FilmContext(name="Film"))
+    assert "kana" in translator._validate_translation_line("Cảm ơn ありがとう", vi, [])
+    assert "kana" in translator._validate_translation_line("Đi thôi カナ", vi, [])
+    assert translator._validate_translation_line("Cảm ơn anh", vi, []) is None
+
+
+def test_extract_terms_returns_suggestions_with_japanese_rules():
+    from app.translation.schemas import TermExtraction
+
+    provider = ScriptedProvider(TermExtraction(terms=[TermSuggestion(term="田中", note="たなか / Tanaka, male lead")]))
+    terms = Translator(provider, FilmContext(name="Film")).extract_terms("田中さん、ありがとう。", "ja")
+    assert [t.term for t in terms] == ["田中"]
+    assert "honorific" in provider.prompts[0]
+    assert "田中さん" in provider.prompts[0]
+
+
+def test_batches_see_preceding_translations_and_following_lines(monkeypatch):
+    import dataclasses
+    import json as _json
+    import re as _re
+    from types import SimpleNamespace
+
+    from app.translation import translator as translator_module
+    from app.translation.schemas import BatchItem
+
+    monkeypatch.setattr(
+        translator_module, "settings",
+        dataclasses.replace(translator_module.settings, translate_context_lines=2, translate_lookahead_lines=2),
+    )
+
+    class BatchProvider:
+        name = "batch"
+
+        def __init__(self):
+            self.prompts = []
+
+        def complete_batch(self, system, user):
+            self.prompts.append(user)
+            batch = _json.loads(user.rsplit("<batch>", 1)[1].split("</batch>", 1)[0])
+            return [BatchItem(id=it["id"], fixed_src=it["src"], trans=f"dòng {it['id']}") for it in batch]
+
+    cues = [SimpleNamespace(id=i, text=f"台詞{i}") for i in range(1, 8)]
+    provider = BatchProvider()
+    _, trans = Translator(provider, FilmContext(name="Film")).translate_in_batches(
+        cues, get_language("vi"), source_language="ja", batch_size=3
+    )
+    assert trans == {i: f"dòng {i}" for i in range(1, 8)}
+
+    def block(prompt, tag):
+        raw = _re.search(rf"<{tag}[^>]*>\s*(.*?)\s*</{tag}>", prompt, _re.S).group(1)
+        return _json.loads(raw) if raw.startswith("[") else []
+
+    first, second = provider.prompts[0], provider.prompts[1]
+    assert block(first, "previous_context") == []
+    assert [c["id"] for c in block(first, "following_context")] == [4, 5]
+    assert block(second, "previous_context") == [
+        {"id": 2, "src": "台詞2", "trans": "dòng 2"}, {"id": 3, "src": "台詞3", "trans": "dòng 3"},
+    ]
+    assert [c["id"] for c in block(second, "following_context")] == [7]

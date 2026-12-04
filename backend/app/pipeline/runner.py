@@ -123,7 +123,7 @@ def _run_job(job_id: int, provider_factory: Callable[[], LLMProvider], tracker: 
     raw_transcript = " ".join(c.text for c in cues)
     try:
         try:
-            global_context = translator.extract_global_context(raw_transcript)
+            global_context = translator.extract_global_context(raw_transcript, detected)
             report["global_context"] = global_context
             log.info("Job %d: Trích xuất ngữ cảnh toàn cục: %s", job_id, global_context[:200])
         except Exception as e:
@@ -133,14 +133,28 @@ def _run_job(job_id: int, provider_factory: Callable[[], LLMProvider], tracker: 
             report.setdefault("warnings", []).append(warn_msg)
             log.warning("Job %d: %s", job_id, warn_msg)
 
+        try:
+            terms = merge_term_suggestions(set(film_ctx.glossary), translator.extract_terms(raw_transcript, detected))
+            report["suggested_terms"] = _save_suggestions(job, terms) if job.film_id else [t.model_dump() for t in terms]
+            if terms:  # every batch then spells/renders the same names, even before the editor confirms them
+                global_context += "\n\nNames and terms heard in this episode (render each one the same way every time):\n" + "\n".join(
+                    f"- {t.term}: {t.note}" for t in terms
+                )
+        except Exception as e:  # noqa: BLE001 - suggestions are optional
+            log.warning("Job %d: Không thể nhận diện tên riêng: %s", job_id, e)
+
         burn_files: dict[str, Path] = {}
         homophone_fixed_source: dict[int, str] = {}
 
         for i, lang in enumerate(languages):
             tracker.step("translate")
             _update(job_id, step="translate", progress=35 + int(30 * i / len(languages)), report=report)
+            # Later languages translate the source text the first pass already corrected, so they agree.
+            src_cues = cues if not homophone_fixed_source else [
+                Cue(c.id, c.start_ms, c.end_ms, homophone_fixed_source.get(c.id) or c.text) for c in cues
+            ]
             fixed_src_by_id, trans_by_id = translator.translate_in_batches(
-                cues,
+                src_cues,
                 lang=lang,
                 source_language=detected,
                 global_context=global_context,

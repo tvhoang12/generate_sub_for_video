@@ -62,6 +62,15 @@ class Settings:
     funasr_threads: int = field(default_factory=lambda: int(os.getenv("FUNASR_THREADS", str(os.cpu_count() or 4))))
     models_dir: Path = field(default_factory=lambda: _path("MODELS_DIR", PROJECT_ROOT / "models"))
 
+    # Japanese speech recognition: "kotoba" (kotoba-whisper via faster-whisper, more accurate for Japanese)
+    # or "funasr" (SenseVoice, like every other language). Used when the film's source language is
+    # Japanese, or when auto-detection hears Japanese.
+    ja_asr_engine: str = field(default_factory=lambda: os.getenv("JA_ASR_ENGINE", "kotoba").lower())
+    kotoba_model: str = field(default_factory=lambda: os.getenv("KOTOBA_MODEL", "kotoba-tech/kotoba-whisper-v2.0-faster"))
+    # "int8" is the fast choice on CPU; use "float16" on a GPU (FUNASR_DEVICE=cuda...).
+    kotoba_compute_type: str = field(default_factory=lambda: os.getenv("KOTOBA_COMPUTE_TYPE", ""))
+    kotoba_beam_size: int = field(default_factory=lambda: int(os.getenv("KOTOBA_BEAM_SIZE", "5")))
+
     # FunASR VAD & cadence splitting configuration
     funasr_merge_vad: bool = field(
         default_factory=lambda: os.getenv("FUNASR_MERGE_VAD", "false").lower() in ("true", "1", "yes")
@@ -101,6 +110,13 @@ class Settings:
     translate_chunk_size: int = field(default_factory=lambda: int(os.getenv("TRANSLATE_CHUNK_SIZE", "50")))
     translate_temperature: float = field(default_factory=lambda: float(os.getenv("TRANSLATE_TEMPERATURE", "0.3")))
     translate_max_tokens: int = field(default_factory=lambda: int(os.getenv("TRANSLATE_MAX_TOKENS", "8192")))
+    # Context each batch sees: already-translated lines before it, untranslated lines after it
+    # (Japanese often ends a sentence — and its verb — on the next subtitle line).
+    translate_context_lines: int = field(default_factory=lambda: int(os.getenv("TRANSLATE_CONTEXT_LINES", "8")))
+    translate_lookahead_lines: int = field(default_factory=lambda: int(os.getenv("TRANSLATE_LOOKAHEAD_LINES", "4")))
+    # Transcripts up to this many characters go whole into the episode-context step (a 30-minute
+    # episode fits); longer ones are sampled at start, middle and end.
+    context_max_chars: int = field(default_factory=lambda: int(os.getenv("CONTEXT_MAX_CHARS", "40000")))
 
     # Cost statistics. Dates (YYYY-MM-DD, comma separated) billed off-peak, e.g. Chinese holidays.
     llm_off_peak_dates: frozenset = field(

@@ -13,6 +13,8 @@ torch
 torchaudio
 funasr
 modelscope
+# Japanese speech recognition (kotoba-whisper, CTranslate2)
+faster-whisper
 
 # tests
 pytest==9.1.1

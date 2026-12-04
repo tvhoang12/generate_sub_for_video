@@ -522,3 +522,8 @@ def test_claude_fallback_on_api_error_succeeds(monkeypatch):
         assert result.text == "Claude Fallback OK"
         assert provider._model == "claude-working"
 
+
+
+def test_japanese_source_translation_prompt():
+    assert "Japanese source" in get_homophone_translation_prompt("ja")
+    assert get_homophone_translation_prompt("en") == ""
