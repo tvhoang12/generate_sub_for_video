@@ -3,10 +3,10 @@
 # Chỉ ĐỌC thông tin: không sửa code, .env, DB hay model của app. Không in API key.
 #
 #   bash diagnose_kotoba.sh                 # thông tin môi trường, phiên bản, model, log
-#   bash diagnose_kotoba.sh --run-asr 388   # + chạy thử kotoba trên audio của job 388 (3 cấu hình)
+#   bash diagnose_kotoba.sh --run-asr 389   # + chạy thử kotoba trên audio của job 389 với KOTOBA_VAD=silero|none|funasr
 #
-# --run-asr nạp thêm 1 bản model (~1-2 GB RAM) trong container, mỗi cấu hình chạy ở tiến trình riêng
-# (lỗi/crash không ảnh hưởng app); file tạm chỉ nằm trong /tmp của container.
+# --run-asr dùng chính code của app (cần bản media.py mới), nạp thêm 1 bản model (~1-2 GB RAM); mỗi
+# cấu hình chạy ở tiến trình riêng (lỗi/crash không ảnh hưởng app); file tạm chỉ nằm trong /tmp của container.
 # Kết quả được ghi thêm vào kotoba_diag_<thời gian>.txt ở thư mục hiện tại.
 
 CONTAINER="${CONTAINER:-substudio}"
@@ -110,67 +110,39 @@ if [ "$RUN_ASR" = "1" ]; then
   section "CHẠY THỬ KOTOBA TRÊN JOB ${JOB_ID:-?}"
   if [ -z "$JOB_ID" ]; then echo "Thiếu job id: bash $0 --run-asr <job_id>"; exit 1; fi
   docker exec -i "$CONTAINER" sh -c 'cat > /tmp/kotoba_diag.py' <<'PY'
-"""One kotoba run in its own process: argv = job_id mode (original-nowords | original-words | fixed-words)."""
-import json, sys, tempfile, time, traceback, wave
+"""One kotoba run through the app's own code, in its own process: argv = job_id vad_mode (silero | none | funasr)."""
+import dataclasses, sys, tempfile, time, traceback
 from pathlib import Path
-import numpy as np
 sys.path.insert(0, "/app/backend")
 from app.config import settings
-from faster_whisper import WhisperModel
-from faster_whisper.utils import download_model
+from app.pipeline import media
+from app.pipeline.subtitles import tighten_timing, uncovered_speech
 
 job_id, mode = sys.argv[1], sys.argv[2]
-model_id = getattr(settings, "kotoba_model", "kotoba-tech/kotoba-whisper-v2.0-faster")
 wav = settings.jobs_dir / job_id / "work" / "audio.wav"
-with wave.open(str(wav), "rb") as f:
-    print(f"audio: {wav}  {f.getframerate()} Hz, {f.getnchannels()} kênh, {8*f.getsampwidth()}-bit, {f.getnframes()/f.getframerate():.1f}s")
-    audio = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
-
-src = Path(download_model(model_id, cache_dir=str(settings.models_dir / "huggingface"), local_files_only=True))
-model_dir = src
-if mode.startswith("fixed"):
-    model_dir = Path(tempfile.mkdtemp(prefix="kotoba_fixed_"))
-    for item in src.iterdir():
-        if item.is_file() and item.name != "config.json":
-            (model_dir / item.name).symlink_to(item.resolve())
-    cfg = json.loads((src / "config.json").read_text())
-    cfg["alignment_heads"] = [[1, h] for h in range(20)]
-    (model_dir / "config.json").write_text(json.dumps(cfg))
-print("alignment_heads:", json.loads((model_dir / "config.json").read_text()).get("alignment_heads"))
-
-device = settings.funasr_device
-cuda = device.startswith("cuda")
-compute = getattr(settings, "kotoba_compute_type", "") or ("float16" if cuda else "int8")
-t0 = time.time()
+media.settings = dataclasses.replace(settings, kotoba_vad=mode)
+mmss = lambda ms: f"{ms // 60000:02d}:{ms / 1000 % 60:05.2f}"
 try:
-    model = WhisperModel(str(model_dir), device="cuda" if cuda else "cpu", compute_type=compute,
-                         cpu_threads=max(settings.funasr_threads, 0))
-    print(f"nạp model: {time.time()-t0:.1f}s ({device}, {compute})")
-    words = mode.endswith("-words") and not mode.endswith("nowords")
-    t1 = time.time()
-    segs, info = model.transcribe(
-        audio, language="ja", task="transcribe", beam_size=getattr(settings, "kotoba_beam_size", 5),
-        chunk_length=15, condition_on_previous_text=False, vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": settings.funasr_vad_max_silence_ms},
-        word_timestamps=words, **({"hallucination_silence_threshold": 2.0} if words else {}),
-    )
-    segs = list(segs)
-    n_words = sum(len(s.words or []) for s in segs)
-    print(f"KẾT QUẢ: OK  {len(segs)} đoạn, {n_words} từ, nhận diện {time.time()-t1:.1f}s")
-    for s in segs[:8]:
-        print(f"  [{s.start:6.2f} -> {s.end:6.2f}] {s.text}")
-        if s.words:
-            print("     từ:", " | ".join(f"{w.word}@{w.start:.2f}" for w in s.words[:12]))
+    speech = media.detect_speech(wav)
+    print(f"FunASR VAD: {len(speech)} vùng có tiếng nói:", ", ".join(f"{mmss(s)}-{mmss(e)}" for s, e in speech[:40]))
+    t = time.time()
+    _, cues = media._transcribe_kotoba(wav, Path(tempfile.mkdtemp()) / "asr", speech)
+    cues = tighten_timing(cues, speech, int(settings.max_cue_seconds * 1000))
+    print(f"KẾT QUẢ: OK  {len(cues)} dòng phụ đề, {time.time() - t:.1f}s")
+    for c in cues[:60]:
+        print(f"  {mmss(c.start_ms)} -> {mmss(c.end_ms)}  {c.text}")
+    missed = uncovered_speech(cues, speech)
+    print(f"Vùng có tiếng nói nhưng KHÔNG có phụ đề: {len(missed)}", ", ".join(f"{mmss(s)}-{mmss(e)}" for s, e in missed[:40]))
 except BaseException as e:
     print(f"KẾT QUẢ: LỖI {type(e).__name__}: {e}")
-    traceback.print_exc(limit=3)
+    traceback.print_exc(limit=4)
 PY
-  for mode in original-nowords original-words fixed-words; do
-    echo; echo "----- $mode -----"
+  for mode in silero none funasr; do
+    echo; echo "----- KOTOBA_VAD=$mode -----"
     docker exec "$CONTAINER" python /tmp/kotoba_diag.py "$JOB_ID" "$mode"
     echo "(mã thoát: $?  — 139 = segfault, 137 = bị kill do hết RAM)"
   done
-  docker exec "$CONTAINER" sh -c 'rm -rf /tmp/kotoba_diag.py /tmp/kotoba_fixed_*'
+  docker exec "$CONTAINER" sh -c 'rm -rf /tmp/kotoba_diag.py'
 fi
 
 echo; echo "Đã lưu: $(pwd)/$OUT"

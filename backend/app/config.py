@@ -70,6 +70,9 @@ class Settings:
     # "int8" is the fast choice on CPU; use "float16" on a GPU (FUNASR_DEVICE=cuda...).
     kotoba_compute_type: str = field(default_factory=lambda: os.getenv("KOTOBA_COMPUTE_TYPE", ""))
     kotoba_beam_size: int = field(default_factory=lambda: int(os.getenv("KOTOBA_BEAM_SIZE", "5")))
+    # Audio kotoba listens to: "none" = everything (default, nothing dropped), "funasr" = FunASR's
+    # voice regions, "silero" = faster-whisper's VAD (fast, but drops speech over music).
+    kotoba_vad: str = field(default_factory=lambda: os.getenv("KOTOBA_VAD", "none").lower())
     # kotoba-whisper's config lists alignment heads for a 32-layer decoder it does not have, which
     # crashes word timestamps; this swaps in the heads of its 2-layer decoder. Turn off only for a
     # KOTOBA_MODEL whose config is already right.

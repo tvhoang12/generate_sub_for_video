@@ -16,7 +16,7 @@ from ..languages import get_language
 from ..translation.providers import LLMProvider, make_provider
 from ..translation.translator import FilmContext, Translator, merge_term_suggestions
 from . import media
-from .subtitles import Cue, format_timestamp, parse_srt, tighten_timing, to_ass, to_srt
+from .subtitles import Cue, format_timestamp, parse_srt, tighten_timing, to_ass, to_srt, uncovered_speech
 from .tracking import RunTracker, mark_interrupted_runs
 
 log = logging.getLogger("substudio.runner")
@@ -114,6 +114,13 @@ def _run_job(job_id: int, provider_factory: Callable[[], LLMProvider], tracker: 
     if not cues:
         raise RuntimeError("Không phát hiện lời thoại nào trong video")
     cues = tighten_timing(cues, speech, int(settings.max_cue_seconds * 1000))
+    if missed := uncovered_speech(cues, speech):
+        at = ", ".join(f"{s // 60000:02d}:{s // 1000 % 60:02d}" for s, _ in missed[:20])
+        report["warnings"].append(
+            f"Có thể sót lời thoại: {len(missed)} đoạn có tiếng nói nhưng không có phụ đề, tại {at}"
+            + (" …" if len(missed) > 20 else "") + ". Có thể chỉ là nhạc/hát nền — nên kiểm tra lại."
+        )
+        log.warning("Job %d: %d đoạn có tiếng nói không có phụ đề: %s", job_id, len(missed), at)
     report["source_language"] = detected
     tracker.update(source_language=detected, cue_count=len(cues))
 

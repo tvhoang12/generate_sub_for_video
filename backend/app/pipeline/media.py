@@ -491,6 +491,28 @@ def read_wav_16k(wav: Path):
     return np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
 
 
+def kotoba_vad_options(mode: str, speech: list[tuple[int, int]] | None) -> dict[str, Any]:
+    """Which parts of the audio kotoba-whisper listens to (KOTOBA_VAD).
+
+    none   - all of it (default). Slowest, but nothing is skipped before the model hears it.
+    funasr - only FunASR's voice-activity regions (padded, nearby ones joined).
+    silero - faster-whisper's Silero VAD. Fast, but it treats speech over music as silence: on a
+             trailer it removed 34 of 49 seconds, including two spoken lines.
+    """
+    if mode == "silero":
+        return {"vad_filter": True, "vad_parameters": {"min_silence_duration_ms": settings.funasr_vad_max_silence_ms}}
+    if mode == "funasr" and speech:
+        clips: list[list[int]] = []
+        for start, end in sorted(speech):
+            start, end = max(0, start - 300), end + 300
+            if clips and start - clips[-1][1] < 1000:
+                clips[-1][1] = max(clips[-1][1], end)
+            else:
+                clips.append([start, end])
+        return {"vad_filter": False, "clip_timestamps": [ms / 1000 for clip in clips for ms in clip]}
+    return {"vad_filter": False}
+
+
 def _transcribe_kotoba(wav: Path, out_base: Path, speech: list[tuple[int, int]] | None) -> tuple[str, list[Cue]]:
     model = get_kotoba_model()
     try:
@@ -501,9 +523,8 @@ def _transcribe_kotoba(wav: Path, out_base: Path, speech: list[tuple[int, int]] 
             beam_size=settings.kotoba_beam_size,
             chunk_length=15,  # recommended by the kotoba-whisper model card
             condition_on_previous_text=False,  # avoids repetition loops over music
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": settings.funasr_vad_max_silence_ms},
             word_timestamps=True,
+            **kotoba_vad_options(settings.kotoba_vad, speech),
             hallucination_silence_threshold=2.0,
         )
         segments = list(segments)

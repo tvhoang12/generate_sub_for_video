@@ -639,3 +639,11 @@ def tighten_timing(cues: list[Cue], speech: list[tuple[int, int]], max_cue_ms: i
         if end > cue.start_ms:
             result.append(replace(cue, end_ms=end))
     return result
+
+
+def uncovered_speech(cues: list[Cue], speech: list[tuple[int, int]], min_ms: int = 800) -> list[tuple[int, int]]:
+    """Voice-activity regions (at least min_ms long) that no cue overlaps: lines speech recognition may have missed."""
+    return [
+        (s, e) for s, e in speech
+        if e - s >= min_ms and not any(c.start_ms < e and c.end_ms > s for c in cues)
+    ]

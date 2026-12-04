@@ -519,3 +519,23 @@ def test_kotoba_model_dir_fixes_alignment_heads(tmp_path, monkeypatch):
     }
     assert (fixed / "model.bin").read_bytes() == b"weights"
     assert json.loads((src / "config.json").read_text())["alignment_heads"] == [[7, 0], [25, 6]]  # source untouched
+
+
+def test_kotoba_vad_options():
+    from app.pipeline.media import kotoba_vad_options
+
+    assert kotoba_vad_options("none", [(0, 1000)]) == {"vad_filter": False}
+    assert kotoba_vad_options("silero", None)["vad_filter"] is True
+    # padded by 300 ms, regions closer than 1 s joined
+    assert kotoba_vad_options("funasr", [(5000, 6000), (6500, 7000), (23000, 24000)]) == {
+        "vad_filter": False, "clip_timestamps": [4.7, 7.3, 22.7, 24.3],
+    }
+    assert kotoba_vad_options("funasr", []) == {"vad_filter": False}  # no regions: listen to everything
+
+
+def test_uncovered_speech_lists_regions_without_cues():
+    from app.pipeline.subtitles import uncovered_speech
+
+    cues = [Cue(1, 5000, 10000, "a"), Cue(2, 40000, 42000, "b")]
+    speech = [(5200, 9000), (23000, 24500), (28000, 28500), (28600, 30000), (41000, 41500)]
+    assert uncovered_speech(cues, speech) == [(23000, 24500), (28600, 30000)]  # (28000, 28500) is too short

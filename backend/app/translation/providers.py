@@ -18,6 +18,11 @@ from .usage import UsageReporter
 T = TypeVar("T", bound=BaseModel)
 
 
+# Output budget of the episode-context call. Reasoning models (deepseek-flash, Gemini thinking) spend
+# part of it thinking before they answer: at 1024 the thinking alone used it up and the answer came back empty.
+CONTEXT_MAX_TOKENS = 4096
+
+
 class ProviderError(RuntimeError):
     """The provider answered but the answer is unusable (refusal, truncation, empty)."""
 
@@ -280,7 +285,7 @@ class DeepSeekProvider(UsageReporter):
         ]
         response = self._call_with_retry(
             messages=messages,
-            max_tokens=1024,
+            max_tokens=CONTEXT_MAX_TOKENS,
             temperature=0.2,
             label="context",
         )
@@ -627,7 +632,7 @@ class GeminiProvider(UsageReporter):
                     config=types.GenerateContentConfig(
                         system_instruction=system,
                         temperature=0.2,
-                        max_output_tokens=1024,
+                        max_output_tokens=CONTEXT_MAX_TOKENS,
                     ),
                 )
                 text = (response.text or "").strip()
@@ -811,7 +816,7 @@ class ClaudeProvider(UsageReporter):
                 started = time.monotonic()
                 response = self._client.messages.create(
                     model=current_model,
-                    max_tokens=1024,
+                    max_tokens=CONTEXT_MAX_TOKENS,
                     system=system,
                     messages=[{"role": "user", "content": user}],
                 )
@@ -983,7 +988,7 @@ class OpenAIProvider(UsageReporter):
                         {"role": "user", "content": user},
                     ],
                     temperature=0.2,
-                    max_tokens=1024,
+                    max_tokens=CONTEXT_MAX_TOKENS,
                 )
                 self._report_usage(res, current_model, "context", time.monotonic() - started)
                 text = (res.choices[0].message.content or "").strip()
