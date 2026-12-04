@@ -418,11 +418,27 @@ def group_words(words: list[tuple[int, int, str]], max_dur_ms: int, max_gap_ms: 
     return cues
 
 
+def read_wav_16k(wav: Path):
+    """The 16 kHz mono PCM WAV from extract_audio as float32 samples in [-1, 1]."""
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(wav), "rb") as f:
+        if f.getframerate() != 16000 or f.getnchannels() != 1 or f.getsampwidth() != 2:
+            raise MediaError(
+                f"Audio phải là WAV 16 kHz mono 16-bit (nhận được {f.getframerate()} Hz, "
+                f"{f.getnchannels()} kênh, {8 * f.getsampwidth()}-bit)"
+            )
+        frames = f.readframes(f.getnframes())
+    return np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+
+
 def _transcribe_kotoba(wav: Path, out_base: Path, speech: list[tuple[int, int]] | None) -> tuple[str, list[Cue]]:
     model = get_kotoba_model()
     try:
         segments, _info = model.transcribe(
-            str(wav),
+            read_wav_16k(wav),  # decoded here: faster-whisper's own decoder needs a newer PyAV than the image has
             language="ja",
             task="transcribe",
             beam_size=settings.kotoba_beam_size,

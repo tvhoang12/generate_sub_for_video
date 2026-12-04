@@ -452,3 +452,30 @@ def test_kotoba_words_are_grouped_by_pause_sentence_end_and_length():
         (2900, 6500, "でも明日は"),
         (6500, 8000, "雨"),
     ]
+
+
+def test_read_wav_16k_returns_float_samples(tmp_path):
+    import struct
+    import wave
+
+    import pytest
+
+    from app.pipeline.media import MediaError, read_wav_16k
+
+    wav = tmp_path / "a.wav"
+    with wave.open(str(wav), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(struct.pack("<3h", 0, 16384, -32768))
+    samples = read_wav_16k(wav)
+    assert samples.dtype.name == "float32"
+    assert samples.tolist() == [0.0, 0.5, -1.0]
+
+    with wave.open(str(wav), "wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(44100)
+        f.writeframes(b"\0\0\0\0")
+    with pytest.raises(MediaError):
+        read_wav_16k(wav)
