@@ -54,6 +54,8 @@ class Job(SQLModel, table=True):
     video_filename: str
     languages: list = Field(default_factory=list, sa_column=Column(JSON))
     episode_notes: str = ""
+    # Spoken language chosen for this job; "" follows the film (or auto-detects without a film).
+    source_language: str = ""
     status: str = JobStatus.QUEUED
     step: str | None = None
     progress: int = 0
@@ -165,9 +167,14 @@ def init_db() -> None:
     SQLModel.metadata.create_all(engine)
     with engine.connect() as conn:
         cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(job)").fetchall()]
-        if "subtitle_config" not in cols:
-            conn.exec_driver_sql("ALTER TABLE job ADD COLUMN subtitle_config JSON DEFAULT '{}'")
-            conn.commit()
+        added = {
+            "subtitle_config": "ALTER TABLE job ADD COLUMN subtitle_config JSON DEFAULT '{}'",
+            "source_language": "ALTER TABLE job ADD COLUMN source_language VARCHAR NOT NULL DEFAULT ''",
+        }
+        for col, sql in added.items():
+            if col not in cols:
+                conn.exec_driver_sql(sql)
+        conn.commit()
 
 
 def get_session() -> Iterator[Session]:

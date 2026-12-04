@@ -54,6 +54,7 @@ export function NewJobPage() {
   const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState("");
   const [filmId, setFilmId] = useState<string>("");
+  const [sourceLang, setSourceLang] = useState<string>(""); // "" = follow the film, or auto-detect
   const [languages, setLanguages] = useState<string[]>(loadLastLanguages);
   const [notes, setNotes] = useState("");
   const [subConfig, setSubConfig] = useState<SubtitleConfig>(loadLastSubtitleConfig);
@@ -86,6 +87,8 @@ export function NewJobPage() {
     setLanguages((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
 
   const film = films.find((f) => String(f.id) === filmId);
+  const sourceLabel = (code: string) => meta?.source_languages.find((l) => l.code === code)?.label ?? code;
+  const effectiveSource = sourceLang || film?.source_language || "auto";
   const problems = { file: !file ? "Chọn một file video" : "", languages: languages.length ? "" : "Chọn ít nhất một ngôn ngữ" };
 
   const submit = async () => {
@@ -96,6 +99,7 @@ export function NewJobPage() {
     form.append("languages", languages.join(","));
     form.append("title", title);
     form.append("episode_notes", notes);
+    if (sourceLang) form.append("source_language", sourceLang);
     const payloadConfig = { ...subConfig, burn_video: burnVideo };
     form.append("subtitle_config", JSON.stringify(payloadConfig));
     if (filmId) form.append("film_id", filmId);
@@ -196,6 +200,19 @@ export function NewJobPage() {
               </div>
             </fieldset>
             {touched && problems.languages && <p className="mt-2 text-sm text-destructive">{problems.languages}</p>}
+
+            <div className="mt-5">
+              <Field label="Ngôn ngữ gốc (nói trong video)" helper="Chọn đúng ngôn ngữ giúp nhận dạng giọng nói chính xác hơn. Tiếng Nhật dùng mô hình kotoba-whisper.">
+                {(p) => (
+                  <select {...p} value={sourceLang} onChange={(e) => setSourceLang(e.target.value)}>
+                    <option value="">{film ? `Theo phim: ${sourceLabel(film.source_language)}` : sourceLabel("auto")}</option>
+                    {meta?.source_languages
+                      .filter((l) => film || l.code !== "auto")
+                      .map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
+                  </select>
+                )}
+              </Field>
+            </div>
           </Card>
 
           <Card title="3. Ngữ cảnh để dịch chuẩn hơn" description="Không bắt buộc, nhưng giúp AI dịch đúng tên nhân vật, xưng hô và giọng văn.">
@@ -287,7 +304,7 @@ export function NewJobPage() {
               <div className="flex justify-between gap-3">
                 <dt className="text-muted-foreground">Ngôn ngữ gốc</dt>
                 <dd className="truncate text-right font-semibold">
-                  {meta?.source_languages.find((l) => l.code === (film?.source_language ?? "auto"))?.label ?? "Tự nhận diện"}
+                  {sourceLabel(effectiveSource)}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">

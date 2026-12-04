@@ -133,3 +133,27 @@ def test_batches_see_preceding_translations_and_following_lines(monkeypatch):
         {"id": 2, "src": "台詞2", "trans": "dòng 2"}, {"id": 3, "src": "台詞3", "trans": "dòng 3"},
     ]
     assert [c["id"] for c in block(second, "following_context")] == [7]
+
+
+def test_job_source_language_overrides_the_film():
+    from types import SimpleNamespace
+
+    from app.db import Film, Job
+    from app.pipeline.runner import _film_context
+
+    film = Film(id=1, name="Film", source_language="zh")
+
+    class FakeSession:
+        def get(self, model, key):
+            return film
+
+        def exec(self, query):
+            return SimpleNamespace(all=lambda: [])
+
+    def job(**kw):
+        return Job(title="Ep1", video_filename="ep1.mp4", **kw)
+
+    assert _film_context(FakeSession(), job(film_id=1, source_language="ja"))[1] == "ja"
+    assert _film_context(FakeSession(), job(film_id=1))[1] == "zh"
+    assert _film_context(FakeSession(), job(source_language="ja"))[1] == "ja"
+    assert _film_context(FakeSession(), job())[1] == "auto"

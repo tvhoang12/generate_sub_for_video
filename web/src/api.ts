@@ -81,6 +81,7 @@ export interface Job {
   video_filename: string;
   languages: string[];
   episode_notes: string;
+  source_language?: string;
   subtitle_config?: SubtitleConfig;
   status: JobStatus;
   step: string | null;

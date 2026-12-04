@@ -252,6 +252,7 @@ def _api_routes():
         film_id: int | None = Form(None),
         episode_notes: str = Form(""),
         subtitle_config: str = Form("{}"),
+        source_language: str = Form(""),
     ):
         filename = Path(file.filename or "video.mp4").name
         if Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:
@@ -261,6 +262,8 @@ def _api_routes():
             raise HTTPException(422, "Chọn ít nhất một ngôn ngữ hợp lệ")
         if film_id is not None:
             get_or_404(s, Film, film_id)
+        if source_language and source_language not in SOURCE_LANGUAGES:
+            raise HTTPException(422, "Ngôn ngữ gốc không hợp lệ")
 
         parsed_config: dict = {}
         if subtitle_config:
@@ -276,6 +279,7 @@ def _api_routes():
             languages=list(dict.fromkeys(codes)),
             episode_notes=episode_notes,
             subtitle_config=parsed_config,
+            source_language=source_language,
         )
         s.add(job)
         s.commit()

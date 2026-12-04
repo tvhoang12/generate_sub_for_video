@@ -43,7 +43,7 @@ def _update(job_id: int, **fields) -> None:
 def _film_context(s: Session, job: Job) -> tuple[FilmContext, str]:
     film = s.get(Film, job.film_id) if job.film_id else None
     if film is None:
-        return FilmContext(name=job.title, episode_notes=job.episode_notes), "auto"
+        return FilmContext(name=job.title, episode_notes=job.episode_notes), job.source_language or "auto"
     terms = s.exec(
         select(GlossaryTerm).where(GlossaryTerm.film_id == film.id, GlossaryTerm.suggested == False)  # noqa: E712
     ).all()
@@ -52,7 +52,7 @@ def _film_context(s: Session, job: Job) -> tuple[FilmContext, str]:
         name=film.name, synopsis=film.synopsis, characters=film.characters, style_notes=film.style_notes,
         episode_notes=job.episode_notes, glossary=glossary,
     )
-    return ctx, film.source_language or "auto"
+    return ctx, job.source_language or film.source_language or "auto"
 
 
 def _save_suggestions(job: Job, suggestions) -> list[dict]:
